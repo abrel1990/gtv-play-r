@@ -444,8 +444,20 @@ function fechaLic(){
   return e;
 }
 
+/* Le avisa a Android en qué estado de licencia está el equipo (full / demo / caducada): la publicidad
+   tiene un intervalo propio para cada uno. En demo manda también cuándo termina. */
+var _licEnv='';
+function enviarLic(est,hasta){
+  try{
+    if(!est||!hasNat('setEstadoLicencia'))return;
+    var k=est+'|'+hasta;
+    if(k===_licEnv)return;
+    nat('setEstadoLicencia',est,String(hasta||0));
+    _licEnv=k;
+  }catch(e){}
+}
 function actualizarBarra(){
-  var st=$('statusText'),tm=$('statusTime'),ic=$('statusIcon'),sb=$('statusSub');
+  var st=$('statusText'),tm=$('statusTime'),ic=$('statusIcon'),sb=$('statusSub'),licEst='',licHasta=0;
   var now = new Date();
   setTxt(tm, ('0'+now.getHours()).slice(-2) + ':' + ('0'+now.getMinutes()).slice(-2));
 
@@ -453,17 +465,21 @@ function actualizarBarra(){
     setTxt(ic,'✅');setTxt(st,'FULL | Activa');
     st.className='status-text status-full';
     setTxt(sb,'EXPIRA: '+fechaLic());
+    licEst='full';
   } else if(demoActiva()){
     var rest=(remote.horasDemo*3600000)-(Date.now()-lic.demoStart);
     var h=Math.floor(rest/3600000),m=Math.floor((rest%3600000)/60000);
     setTxt(ic,'🎁');setTxt(st,'MODO DEMO');
     st.className='status-text status-demo';
     setTxt(sb,'FINALIZA EN: '+h+'h '+m+'m');
+    licEst='demo';licHasta=(lic.demoStart||0)+remote.horasDemo*3600000;
   } else {
     setTxt(ic,'⚠️');setTxt(st,'DEMO EXPIRADA');
     st.className='status-text status-expiring';
     setTxt(sb,'Activá tu licencia');
+    licEst='caducada';
   }
+  enviarLic(licEst,licHasta);
 }
 
 function abrirDialogo(html,cls,onClose){
