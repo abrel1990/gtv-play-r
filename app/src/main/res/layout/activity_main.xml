@@ -49,37 +49,34 @@
                 android:visibility="invisible" />
 
             <!-- YouTube en vivo SIN emisión: tapa la miniatura del último stream y explica -->
-            <LinearLayout
+            <FrameLayout
                 android:id="@+id/sin_emision"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="#FF0B0E12"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="32dp"
                 android:visibility="gone">
 
+                <!-- La imagen ocupa el 100% del reproductor (rota con él). El ajuste lo fija el código. -->
                 <ImageView
                     android:id="@+id/se_img"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="18dp"
-                    android:adjustViewBounds="true"
-                    android:maxHeight="150dp"
-                    android:maxWidth="320dp"
-                    android:scaleType="fitCenter"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop"
                     android:visibility="gone" />
 
+                <!-- Texto opcional: sin imagen va centrado; con imagen va abajo sobre una franja oscura -->
                 <TextView
                     android:id="@+id/se_txt"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:maxWidth="560dp"
+                    android:layout_gravity="center"
                     android:gravity="center"
                     android:lineSpacingExtra="4dp"
+                    android:padding="32dp"
                     android:textColor="#FFFFFF"
-                    android:textSize="16sp" />
-            </LinearLayout>
+                    android:textSize="16sp"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <FrameLayout
                 android:id="@+id/overlay_controls"
@@ -264,20 +261,21 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:stateListAnimator="@null" />
-        </FrameLayout>
 
-        <!-- Logo del canal (imagen o GIF): siempre arriba a la derecha de la pantalla, rotado o no -->
-        <ImageView
-            android:id="@+id/marca_agua"
-            android:layout_width="72dp"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top|end"
-            android:layout_margin="12dp"
-            android:adjustViewBounds="true"
-            android:clickable="false"
-            android:focusable="false"
-            android:scaleType="fitCenter"
-            android:visibility="gone" />
+            <!-- Logo del canal (imagen o GIF): arriba a la derecha, DENTRO de rot_wrapper:
+                 rota junto con los controles y el modal de info -->
+            <ImageView
+                android:id="@+id/marca_agua"
+                android:layout_width="72dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_margin="12dp"
+                android:adjustViewBounds="true"
+                android:clickable="false"
+                android:focusable="false"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
+        </FrameLayout>
     </FrameLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
