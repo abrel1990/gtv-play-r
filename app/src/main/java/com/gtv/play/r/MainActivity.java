@@ -1085,9 +1085,11 @@ public class MainActivity extends AppCompatActivity {
     private void guardarExtras(String json) {
         try {
             JSONObject o = new JSONObject(json);
+            // el contador de minutos solo se reinicia si cambió la programación (el index reenvía la config al entrar a cada canal)
+            String antes = String.valueOf(extObj("publi"));
             extras = o;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_EXTRAS, json).apply();
-            publiAcumMs = 0;
+            if (!antes.equals(String.valueOf(o.optJSONObject("publi")))) publiAcumMs = 0;
             aplicarMarca();
         } catch (Exception e) { Log.e(TAG, "extras inválidos: " + e.getMessage()); }
     }
@@ -1139,18 +1141,53 @@ public class MainActivity extends AppCompatActivity {
         JSONObject se = extObj("sinEmision");
         String frase = se != null ? se.optString("frase", "").trim() : "";
         String img = se != null ? se.optString("imagen", "").trim() : "";
-        seTxt.setText(frase.isEmpty() ? FRASE_SIN_EMISION : frase);
+        String ajuste = se != null ? se.optString("ajuste", "cubrir") : "cubrir";
+        boolean hayImg = false;
         if (!img.isEmpty()) {
-            try { Glide.with(this).load(img).into(seImg); seImg.setVisibility(View.VISIBLE); }
-            catch (Throwable t) { seImg.setVisibility(View.GONE); }
+            try {
+                seImg.setScaleType("entero".equals(ajuste) ? ImageView.ScaleType.FIT_CENTER
+                    : "estirar".equals(ajuste) ? ImageView.ScaleType.FIT_XY : ImageView.ScaleType.CENTER_CROP);
+                Glide.with(this).load(img).into(seImg);   // ocupa el 100% del reproductor, rotado o no
+                seImg.setVisibility(View.VISIBLE);
+                hayImg = true;
+            } catch (Throwable t) { seImg.setVisibility(View.GONE); }
         } else {
             seImg.setVisibility(View.GONE);
+        }
+        // Texto: con imagen y sin frase no se muestra nada (solo la imagen). Sin imagen y sin frase, la frase de siempre.
+        String texto = !frase.isEmpty() ? frase : (hayImg ? "" : FRASE_SIN_EMISION);
+        if (texto.isEmpty()) {
+            seTxt.setVisibility(View.GONE);
+        } else {
+            seTxt.setText(texto);
+            FrameLayout.LayoutParams tl = (FrameLayout.LayoutParams) seTxt.getLayoutParams();
+            if (hayImg) {   // franja oscura abajo, la imagen se sigue viendo entera
+                tl.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                tl.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL;
+                seTxt.setBackgroundColor(0xB3000000);
+                seTxt.setPadding(dp(24), dp(12), dp(24), dp(14));
+            } else {
+                tl.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                tl.gravity = android.view.Gravity.CENTER;
+                seTxt.setBackgroundColor(0x00000000);
+                seTxt.setPadding(dp(32), dp(32), dp(32), dp(32));
+            }
+            seTxt.setLayoutParams(tl);
+            seTxt.setVisibility(View.VISIBLE);
         }
         sinEmision.setVisibility(View.VISIBLE);
     }
 
     // ---------- publicidad que tapa el canal ----------
     private boolean enPubli = false, publiEmpezo = false, publiTickOn = false;
+    private String licEstado = "";        // "full" | "demo" | "caducada" ("" = el index todavía no avisó)
+    private long licHasta = 0;            // solo demo: cuándo termina (ms). Se vuelve "caducada" aunque el index esté pausado
+    private String publiUltEstado = "";
+
+    private String estadoLicVigente() {
+        if ("demo".equals(licEstado) && licHasta > 0 && System.currentTimeMillis() >= licHasta) return "caducada";
+        return licEstado;
+    }
     private Canal publiVolver = null;
     private int publiIdx = 0;
     private long publiAcumMs = 0;
@@ -1183,12 +1220,26 @@ public class MainActivity extends AppCompatActivity {
         if (vids == null || vids.length() == 0) return;
         if ("oficial".equals(p.optString("destino", "todos")) && !esOficialActual()) return;
 
+        // Programación según el tipo de licencia (full / demo / caducada); cada una con su intervalo o apagada.
+        // Si no hay datos por licencia (configuración vieja o el index no avisó), vale la programación general.
+        String est = estadoLicVigente();
+        if (!est.equals(publiUltEstado)) { publiUltEstado = est; publiAcumMs = 0; }
+        JSONObject prog = p;
+        JSONObject porLic = p.optJSONObject("porLicencia");
+        if (porLic != null && !est.isEmpty()) {
+            JSONObject b = porLic.optJSONObject(est);
+            if (b != null) {
+                if (!b.optBoolean("activa", true)) { publiAcumMs = 0; return; }
+                prog = b;
+            }
+        }
+
         boolean toca = false;
-        if ("horarios".equals(p.optString("modo", "cada"))) {
+        if ("horarios".equals(prog.optString("modo", "cada"))) {
             Calendar cal = Calendar.getInstance();
             String hhmm = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
             String clave = cal.get(Calendar.YEAR) + "-" + cal.get(Calendar.DAY_OF_YEAR) + " " + hhmm;
-            JSONArray hs = p.optJSONArray("horarios");
+            JSONArray hs = prog.optJSONArray("horarios");
             if (hs != null && !clave.equals(publiUltHorario)) {
                 for (int i = 0; i < hs.length(); i++) {
                     if (hhmm.equals(hs.optString(i, ""))) { toca = true; publiUltHorario = clave; break; }
@@ -1196,7 +1247,7 @@ public class MainActivity extends AppCompatActivity {
             }
         } else {
             publiAcumMs += 10000;
-            long cada = Math.max(1, Math.min(720, p.optInt("cadaMin", 30))) * 60000L;
+            long cada = Math.max(1, Math.min(720, prog.optInt("cadaMin", 30))) * 60000L;
             if (publiAcumMs >= cada) toca = true;
         }
         if (!toca) return;
@@ -2635,6 +2686,12 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface public boolean vozDisponible() { return voz != null && voz.soportada(); }
         /** El index manda acá lo que viene del Worker: publicidad que tapa el canal, logo y mensaje sin emisión. */
         @JavascriptInterface public void setExtrasReproductor(final String json) { runOnUiThread(() -> guardarExtras(json)); }
+        @JavascriptInterface public void setEstadoLicencia(final String estado, final String hastaMs) {
+            runOnUiThread(() -> {
+                licEstado = estado == null ? "" : estado.trim();
+                try { licHasta = Long.parseLong(hastaMs); } catch (Exception e) { licHasta = 0; }
+            });
+        }
         @JavascriptInterface public void iniciarVoz() { runOnUiThread(() -> { if (voz != null) voz.iniciar(); }); }
         @JavascriptInterface public void detenerVoz() { runOnUiThread(() -> { if (voz != null) voz.detener(); }); }
 
