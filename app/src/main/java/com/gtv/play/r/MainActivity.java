@@ -67,6 +67,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 import androidx.tvprovider.media.tv.TvContractCompat;
 import androidx.tvprovider.media.tv.WatchNextProgram;
@@ -144,6 +145,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView vozEstado;
     private View sinEmision;
     private ImageView seImg, marcaAgua;
+    private PlayerView seVid;          // video opcional de la pantalla "sin emisión"
+    private ExoPlayer seExo;           // su reproductor propio (no toca el del canal)
     private TextView seTxt;
     private View btnShield, overlayControls;
     private YouTubePlayerView youtubePlayerView;
@@ -542,7 +545,7 @@ public class MainActivity extends AppCompatActivity {
         if (playerView != null) playerView.setVisibility(View.GONE);
         if (mpvTextureView != null) mpvTextureView.setVisibility(View.INVISIBLE);
         if (youtubePlayerView != null) youtubePlayerView.setVisibility(View.GONE);
-        if (sinEmision != null) sinEmision.setVisibility(View.GONE);
+        ocultarSinEmision();
     }
 
     /** Punto único de entrada para reproducir cualquier canal. */
@@ -1089,7 +1092,7 @@ public class MainActivity extends AppCompatActivity {
             String antes = String.valueOf(extObj("publi"));
             extras = o;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_EXTRAS, json).apply();
-            if (!antes.equals(String.valueOf(o.optJSONObject("publi")))) publiAcumMs = 0;
+            if (!antes.equals(String.valueOf(o.optJSONObject("publi")))) publiResetAcum();
             aplicarMarca();
         } catch (Exception e) { Log.e(TAG, "extras inválidos: " + e.getMessage()); }
     }
@@ -1115,7 +1118,10 @@ public class MainActivity extends AppCompatActivity {
             int mg = dp(Math.max(0, Math.min(100, m.optInt("margen", 12))));
             lp.width = dp(Math.max(16, Math.min(600, m.optInt("ancho", 72))));
             lp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
-            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
+            String pos = m.optString("posicion", "ad");   // ad=arriba der, bd=abajo der, ai=arriba izq, bi=abajo izq
+            int vert = pos.startsWith("b") ? android.view.Gravity.BOTTOM : android.view.Gravity.TOP;
+            int horiz = pos.endsWith("i") ? android.view.Gravity.START : android.view.Gravity.END;
+            lp.gravity = vert | horiz;
             lp.setMargins(mg, mg, mg, mg);
             marcaAgua.setLayoutParams(lp);
             marcaAgua.setAlpha(Math.max(10, Math.min(100, m.optInt("opacidad", 90))) / 100f);
@@ -1142,6 +1148,9 @@ public class MainActivity extends AppCompatActivity {
         String frase = se != null ? se.optString("frase", "").trim() : "";
         String img = se != null ? se.optString("imagen", "").trim() : "";
         String ajuste = se != null ? se.optString("ajuste", "cubrir") : "cubrir";
+        String vid = se != null ? se.optString("video", "").trim() : "";
+        if (!vid.isEmpty()) iniciarVideoSinEmision(vid, ajuste, se.optBoolean("silenciar", false));
+        else detenerVideoSinEmision();
         boolean hayImg = false;
         if (!img.isEmpty()) {
             try {
@@ -1155,13 +1164,14 @@ public class MainActivity extends AppCompatActivity {
             seImg.setVisibility(View.GONE);
         }
         // Texto: con imagen y sin frase no se muestra nada (solo la imagen). Sin imagen y sin frase, la frase de siempre.
-        String texto = !frase.isEmpty() ? frase : (hayImg ? "" : FRASE_SIN_EMISION);
+        boolean hayMedia = hayImg || !vid.isEmpty();
+        String texto = !frase.isEmpty() ? frase : (hayMedia ? "" : FRASE_SIN_EMISION);
         if (texto.isEmpty()) {
             seTxt.setVisibility(View.GONE);
         } else {
             seTxt.setText(texto);
             FrameLayout.LayoutParams tl = (FrameLayout.LayoutParams) seTxt.getLayoutParams();
-            if (hayImg) {   // franja oscura abajo, la imagen se sigue viendo entera
+            if (hayMedia) {   // franja oscura abajo, la imagen/video se sigue viendo entero
                 tl.width = ViewGroup.LayoutParams.MATCH_PARENT;
                 tl.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL;
                 seTxt.setBackgroundColor(0xB3000000);
@@ -1176,6 +1186,42 @@ public class MainActivity extends AppCompatActivity {
             seTxt.setVisibility(View.VISIBLE);
         }
         sinEmision.setVisibility(View.VISIBLE);
+    }
+
+    /** Video de "sin señal": se reproduce una vez y queda congelado en el último cuadro (no se repite). */
+    private void iniciarVideoSinEmision(String url, String ajuste, boolean silenciar) {
+        try {
+            detenerVideoSinEmision();
+            seVid.setResizeMode("entero".equals(ajuste) ? AspectRatioFrameLayout.RESIZE_MODE_FIT
+                : "estirar".equals(ajuste) ? AspectRatioFrameLayout.RESIZE_MODE_FILL : AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+            seExo = new ExoPlayer.Builder(this).build();
+            seExo.setRepeatMode(Player.REPEAT_MODE_OFF);
+            seExo.setVolume(silenciar ? 0f : 1f);
+            seExo.addListener(new Player.Listener() {
+                @Override public void onPlayerError(PlaybackException error) {
+                    Log.e(TAG, "video sin emisión: " + error.getMessage());
+                    if (seVid != null) seVid.setVisibility(View.GONE);   // si falla, quedan la imagen y/o la frase
+                }
+            });
+            seVid.setPlayer(seExo);
+            seVid.setVisibility(View.VISIBLE);
+            seExo.setMediaItem(MediaItem.fromUri(url));
+            seExo.setPlayWhenReady(true);
+            seExo.prepare();
+        } catch (Throwable t) {
+            Log.e(TAG, "video sin emisión: " + t);
+            detenerVideoSinEmision();
+        }
+    }
+
+    private void detenerVideoSinEmision() {
+        try { if (seVid != null) { seVid.setPlayer(null); seVid.setVisibility(View.GONE); } } catch (Throwable ignored) {}
+        if (seExo != null) { try { seExo.stop(); seExo.release(); } catch (Throwable ignored) {} seExo = null; }
+    }
+
+    private void ocultarSinEmision() {
+        detenerVideoSinEmision();
+        if (sinEmision != null) sinEmision.setVisibility(View.GONE);
     }
 
     // ---------- publicidad que tapa el canal ----------
@@ -1204,35 +1250,71 @@ public class MainActivity extends AppCompatActivity {
 
     private void publiIniciarTick() {
         if (publiTickOn) return;
+        publiCargarAcum();
         publiTickOn = true;
         handler.postDelayed(publiTick, 10000);
     }
 
-    private void publiDetenerTick() { publiTickOn = false; handler.removeCallbacks(publiTick); }
+    private void publiDetenerTick() { publiTickOn = false; publiUltTickMs = 0; handler.removeCallbacks(publiTick); }
+
+    // El contador usa el reloj real (no "10 s por tick"): si el equipo anda lento y los ticks se atrasan, los minutos igual son minutos.
+    // Se guarda cada minuto, así un intervalo largo (ej. 30 min) no se pierde si Android cierra la app en segundo plano.
+    private long publiUltTickMs = 0;
+    private boolean publiAcumCargado = false;
+
+    private void publiResetAcum() {
+        if (publiAcumMs != 0) {
+            publiAcumMs = 0;
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong("publi_acum", 0).apply();
+        }
+    }
+
+    private void publiGuardarAcum() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putLong("publi_acum", publiAcumMs).putLong("publi_acum_ts", System.currentTimeMillis()).apply();
+    }
+
+    private void publiCargarAcum() {
+        if (publiAcumCargado) return;
+        publiAcumCargado = true;
+        long v = getSharedPreferences(PREFS, MODE_PRIVATE).getLong("publi_acum", 0);
+        long ts = getSharedPreferences(PREFS, MODE_PRIVATE).getLong("publi_acum_ts", 0);
+        if (v > 0 && System.currentTimeMillis() - ts < 6 * 3600 * 1000L) publiAcumMs = v;   // si pasó mucho, arranca de cero
+    }
 
     /** Cada 10 s: ¿toca una publicidad? Solo cuenta el tiempo mirando un canal (no películas). */
     private void publiRevisar() {
+        long ahora = SystemClock.elapsedRealtime();
+        long delta = publiUltTickMs == 0 ? 10000 : ahora - publiUltTickMs;
+        publiUltTickMs = ahora;
+        if (delta < 0 || delta > 120000) delta = 10000;   // el equipo estuvo suspendido: ese lapso no cuenta
+
         if (enPubli || modoPelis || canalActual == null || vozActiva) return;
         if (!(motorActivo == Motor.EXO || motorActivo == Motor.MPV || motorActivo == Motor.YT)) return;
         JSONObject p = extObj("publi");
-        if (p == null || !p.optBoolean("activa", false)) { publiAcumMs = 0; return; }
-        JSONArray vids = p.optJSONArray("videos");
-        if (vids == null || vids.length() == 0) return;
+        if (p == null || !p.optBoolean("activa", false)) { publiResetAcum(); return; }
         if ("oficial".equals(p.optString("destino", "todos")) && !esOficialActual()) return;
 
-        // Programación según el tipo de licencia (full / demo / caducada); cada una con su intervalo o apagada.
+        // Programación y videos según el tipo de licencia (full / demo / caducada); cada una con lo suyo o apagada.
         // Si no hay datos por licencia (configuración vieja o el index no avisó), vale la programación general.
         String est = estadoLicVigente();
-        if (!est.equals(publiUltEstado)) { publiUltEstado = est; publiAcumMs = 0; }
+        if (!est.isEmpty() && !est.equals(publiUltEstado)) {
+            if (!publiUltEstado.isEmpty()) publiResetAcum();   // cambió de tipo (ej. se venció la demo)
+            publiUltEstado = est;
+        }
         JSONObject prog = p;
+        JSONArray vids = p.optJSONArray("videos");
         JSONObject porLic = p.optJSONObject("porLicencia");
         if (porLic != null && !est.isEmpty()) {
             JSONObject b = porLic.optJSONObject(est);
             if (b != null) {
-                if (!b.optBoolean("activa", true)) { publiAcumMs = 0; return; }
+                if (!b.optBoolean("activa", true)) { publiResetAcum(); return; }
                 prog = b;
+                JSONArray bv = b.optJSONArray("videos");
+                if (bv != null) vids = bv;
             }
         }
+        if (vids == null || vids.length() == 0) return;
 
         boolean toca = false;
         if ("horarios".equals(prog.optString("modo", "cada"))) {
@@ -1246,13 +1328,16 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         } else {
-            publiAcumMs += 10000;
+            long antes = publiAcumMs;
+            publiAcumMs += delta;
+            if (publiAcumMs / 60000L != antes / 60000L) publiGuardarAcum();
             long cada = Math.max(1, Math.min(720, prog.optInt("cadaMin", 30))) * 60000L;
             if (publiAcumMs >= cada) toca = true;
         }
         if (!toca) return;
         String url = vids.optString(publiIdx++ % vids.length(), "");
         if (url.isEmpty()) return;
+        Log.d(TAG, "publi: sale (" + est + ", acum=" + (publiAcumMs / 1000) + "s)");
         lanzarPubli(url, Math.max(5, Math.min(900, p.optInt("maxSeg", 120))));
     }
 
@@ -1261,7 +1346,7 @@ public class MainActivity extends AppCompatActivity {
         publiVolver = canalActual;
         enPubli = true;
         publiEmpezo = false;
-        publiAcumMs = 0;
+        publiResetAcum();
         handler.removeCallbacks(zapRun);
         zapPend = -1;
         ocultarControlesNativos();
@@ -1280,7 +1365,7 @@ public class MainActivity extends AppCompatActivity {
         handler.removeCallbacks(publiArranqueRunnable);
         Canal v = publiVolver;
         publiVolver = null;
-        publiAcumMs = 0;
+        publiResetAcum();
         if (v != null && playerContainer != null && playerContainer.getVisibility() == View.VISIBLE) {
             reproducirCanal(v);   // se vuelve a sintonizar: con su sonido
         }
@@ -1318,6 +1403,7 @@ public class MainActivity extends AppCompatActivity {
         btnMic = findViewById(R.id.btn_mic);
         sinEmision = findViewById(R.id.sin_emision);
         seImg = findViewById(R.id.se_img);
+        seVid = findViewById(R.id.se_vid);
         seTxt = findViewById(R.id.se_txt);
         marcaAgua = findViewById(R.id.marca_agua);
         vozEstado = findViewById(R.id.voz_estado);
@@ -1496,6 +1582,7 @@ public class MainActivity extends AppCompatActivity {
         tickerDetener(true);
         detenerLoaderAnim();
         if (pubModalClose != null) { try { pubHandler.removeCallbacks(pubModalClose); } catch (Exception ignored) {} pubModalClose = null; }
+        ocultarSinEmision();
         handler.removeCallbacksAndMessages(null);
         try { File f = new File(getCacheDir(), "update.apk"); if (f.exists()) f.delete(); } catch (Exception ignored) {}
         if (exoPlayer != null) { try { exoPlayer.release(); } catch (Exception ignored) {} exoPlayer = null; }
