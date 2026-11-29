@@ -64,6 +64,18 @@
                     android:scaleType="centerCrop"
                     android:visibility="gone" />
 
+                <!-- Video opcional de "sin señal": se reproduce una vez y queda congelado en el último cuadro.
+                     Obturador transparente: mientras carga se ve la imagen de abajo. -->
+                <androidx.media3.ui.PlayerView
+                    android:id="@+id/se_vid"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    app:use_controller="false"
+                    app:surface_type="texture_view"
+                    app:resize_mode="zoom"
+                    app:shutter_background_color="@android:color/transparent"
+                    android:visibility="gone" />
+
                 <!-- Texto opcional: sin imagen va centrado; con imagen va abajo sobre una franja oscura -->
                 <TextView
                     android:id="@+id/se_txt"
