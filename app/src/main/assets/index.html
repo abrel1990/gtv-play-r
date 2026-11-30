@@ -406,7 +406,7 @@ var D = {
 };
 
 var lic = {hasLicense:false, expirationDate:null, demoStart:null, miCuenta:null};
-var remote = {horasDemo:24, canalesDemo:[], licencias:{}, cuentas:[], maxGlobal:5, whatsapp:'5491133550182', mensaje:'', duracion:5, demoSrv:false};
+var remote = {horasDemo:24, canalesDemo:[], licencias:{}, licNombres:{}, aviso:null, cuentas:[], maxGlobal:5, whatsapp:'5491133550182', mensaje:'', duracion:5, demoSrv:false};
 var _licSrc = '';
 
 function guardarLic(){var c=Object.assign({},lic);if(remote.demoSrv)delete c.demoStart;var t=JSON.stringify(c);if(t===_licSrc)return;_licSrc=t;ls.set('gtv_license',t)}
@@ -456,6 +456,30 @@ function fechaLic(){
 
 /* Le avisa a Android en qué estado de licencia está el equipo (full / demo / caducada): la publicidad
    tiene un intervalo propio para cada uno. En demo manda también cuándo termina. */
+/* Aviso de vencimiento: se resuelve acá (¿corresponde?, ¿video propio?, nombre) y Android lo muestra mientras se mira un canal.
+   Solo para licencias FULL vigentes. Android recalcula los días que faltan solo, así que sigue andando con el WebView pausado. */
+function nombreLic(){
+  var n = (lic.miCuenta && lic.miCuenta.nombre) || remote.licNombres[String(deviceId).trim()] || '';
+  return String(n).trim();
+}
+var _avEnv='';
+function enviarAviso(){
+  try{
+    if(!hasNat('setAvisoVencimiento'))return;
+    var av=remote.aviso, o={activo:false};
+    if(av && av.activo && tieneLicencia() && lic.expirationDate){
+      var ex=(av.excepciones||{})[String(deviceId).trim().toUpperCase()];
+      if(!(ex && ex.modo==='no')){
+        o={activo:true, video:(ex&&ex.modo==='propio'&&ex.video)?ex.video:(av.video||''), texto:av.texto||'', maxSeg:av.maxSeg||20,
+           tramos:av.tramos||[], nombre:nombreLic(), vence:String(lic.expirationDate).slice(0,10)};
+      }
+    }
+    var s=JSON.stringify(o);
+    if(s===_avEnv)return;
+    nat('setAvisoVencimiento',s);
+    _avEnv=s;
+  }catch(e){}
+}
 var _licEnv='';
 function enviarLic(est,hasta){
   try{
@@ -490,6 +514,7 @@ function actualizarBarra(){
     licEst='caducada';
   }
   enviarLic(licEst,licHasta);
+  enviarAviso();
 }
 
 function abrirDialogo(html,cls,onClose){
@@ -812,8 +837,9 @@ function aplicarConfig(d){
   remote.maxGlobal=d.maxGlobalDispositivos||5;
   remote.whatsapp=d.whatsapp||'5491133550182';
   remote.licencias={};
+  remote.licNombres={};
   if(Array.isArray(d.licencias)){
-    d.licencias.forEach(function(l){if(l&&l.id&&l.vence)remote.licencias[String(l.id).trim()]=l.vence});
+    d.licencias.forEach(function(l){if(l&&l.id&&l.vence){remote.licencias[String(l.id).trim()]=l.vence; if(l.nombre)remote.licNombres[String(l.id).trim()]=String(l.nombre).trim();}});
   } else if(d.licencias && typeof d.licencias==='object'){
     Object.keys(d.licencias).forEach(function(k){
       if(k && d.licencias[k]) remote.licencias[String(k).trim()] = d.licencias[k];
@@ -827,6 +853,8 @@ function aplicarConfig(d){
   // === CANAL OFICIAL - LEER CONFIGURACIÓN (panel Worker -> pestaña Canal Oficial) ===
   if (d.canalOficial && typeof d.canalOficial === 'object') aplicarOficialDe(d.canalOficial);
   if (d.extrasReproductor && typeof d.extrasReproductor === 'object') enviarExtras(d.extrasReproductor);
+  remote.aviso = (d.avisoVencimiento && typeof d.avisoVencimiento === 'object') ? d.avisoVencimiento : null;
+  try { enviarAviso(); } catch(e){}
   // si la lista ya está cargada, se re-arma ahora (si el panel cambió algo)
   try { reaplicarOficial(); } catch(e){}
   // ==========================================
