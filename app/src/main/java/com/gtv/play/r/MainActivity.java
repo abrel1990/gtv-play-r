@@ -55,7 +55,9 @@ import androidx.core.content.FileProvider;
 import androidx.core.content.res.ResourcesCompat;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.C;
 import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
@@ -96,6 +98,8 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Locale;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -407,6 +411,15 @@ public class MainActivity extends AppCompatActivity {
         private void opt(String k, String v) { try { call("setOptionString", k, v); } catch (Throwable ignored) {} }
         private void prop(String k, String v) throws Exception { call("setPropertyString", k, v); }
 
+        /** Lee una propiedad de MPV como texto (null si no existe o todavía no tiene valor). */
+        String leer(String k) {
+            if (!listo) return null;
+            try {
+                Object r = call("getPropertyString", k);
+                return (r instanceof String && !((String) r).isEmpty()) ? (String) r : null;
+            } catch (Throwable t) { return null; }
+        }
+
         private Object call(String name, Object... args) throws Exception {
             for (Method m : cls.getMethods()) {
                 if (!m.getName().equals(name)) continue;
@@ -445,6 +458,45 @@ public class MainActivity extends AppCompatActivity {
         detenerLoaderAnim();
         ocultarLoaders();
         avisarAlWebView("window.gtv&&window.gtv.onNativoListo&&window.gtv.onNativoListo();");
+        diagnosticarAudioMpv();
+    }
+
+    /** Último resultado del chequeo de audio de MPV (para soporte / depuración). */
+    private volatile String ultimoDiagAudio = "";
+
+    /**
+     * Unos segundos después de cargar, mira qué hizo MPV con el audio: pistas que trae el canal,
+     * si hay decodificador andando, salida de audio y canales. Si hay audio pero no se pudo
+     * decodificar, lo avisa con un cartel corto y lo deja en el log (tag GTV, "DIAG-AUDIO").
+     */
+    private void diagnosticarAudioMpv() {
+        final int ses = sesion;
+        handler.postDelayed(() -> {
+            if (ses != sesion || motorActivo != Motor.MPV || mpv == null || enPubli) return;
+            String cantidad = mpv.leer("track-list/count");
+            int n = 0;
+            try { n = cantidad == null ? 0 : Integer.parseInt(cantidad.trim()); } catch (Exception ignored) {}
+            StringBuilder pistas = new StringBuilder();
+            for (int i = 0; i < n && i < 24; i++) {
+                if ("audio".equals(mpv.leer("track-list/" + i + "/type"))) {
+                    String cod = mpv.leer("track-list/" + i + "/codec");
+                    if (pistas.length() > 0) pistas.append(", ");
+                    pistas.append(cod == null ? "?" : cod);
+                }
+            }
+            String dec = mpv.leer("audio-codec-name");
+            String ao = mpv.leer("current-ao");
+            String ch = mpv.leer("audio-params/channel-count");
+            String vol = mpv.leer("volume");
+            String mute = mpv.leer("mute");
+            ultimoDiagAudio = "pistas=[" + pistas + "] decodificando=" + dec + " ao=" + ao + " canales=" + ch + " volumen=" + vol + " mute=" + mute;
+            Log.i(TAG, "DIAG-AUDIO " + ultimoDiagAudio);
+            if (pistas.length() > 0 && dec == null) {
+                Toast.makeText(MainActivity.this, "Audio no disponible: MPV no pudo decodificar (" + pistas + ")", Toast.LENGTH_LONG).show();
+            } else if (pistas.length() > 0 && ao == null) {
+                Toast.makeText(MainActivity.this, "Audio no disponible: MPV no pudo abrir la salida de sonido", Toast.LENGTH_LONG).show();
+            }
+        }, 4000);
     }
 
     private void onMpvFin() {
@@ -516,9 +568,32 @@ public class MainActivity extends AppCompatActivity {
 
     private Motor elegirMotor(Canal c) {
         if ("mpv".equals(c.motor)) return Motor.MPV;   // tvg-player="mpv" en la M3U
+        if (mpvPorAudio(c.url)) return Motor.MPV;      // Exo no puede decodificar el audio de este canal (ej. MP2)
         if ("exo".equals(c.motor)) return Motor.EXO;   // tvg-player="exo"
         if ("eme_plus".equals(motorPreferido())) return Motor.MPV;
         return esEnlaceComplicado(c.url) ? Motor.MPV : Motor.EXO;
+    }
+
+    private static final String PREF_MPV_AUDIO = "mpv_por_audio";
+
+    /** true si ya comprobamos que Exo no puede decodificar el audio de esta URL: va directo a MPV. */
+    private boolean mpvPorAudio(String url) {
+        if (url == null) return false;
+        try {
+            Set<String> s = getSharedPreferences(PREFS, MODE_PRIVATE).getStringSet(PREF_MPV_AUDIO, null);
+            return s != null && s.contains(url);
+        } catch (Exception e) { return false; }
+    }
+
+    private void marcarMpvPorAudio(String url) {
+        if (url == null) return;
+        try {
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            Set<String> s = new HashSet<>(sp.getStringSet(PREF_MPV_AUDIO, new HashSet<String>()));
+            if (s.size() >= 300) s.clear();   // tope: no crece sin límite
+            s.add(url);
+            sp.edit().putStringSet(PREF_MPV_AUDIO, s).apply();
+        } catch (Exception ignored) {}
     }
 
     private boolean nativoActivo() {
@@ -1596,6 +1671,24 @@ public class MainActivity extends AppCompatActivity {
                     detenerLoaderAnim();
                     ocultarLoaders();
                 }
+            }
+
+            /** El canal trae audio pero este equipo no tiene decodificador para ninguna pista: pasa a MPV. */
+            @Override public void onTracksChanged(Tracks tracks) {
+                if (motorActivo != Motor.EXO || enPubli || canalActual == null || fallbackProbado) return;
+                boolean hayAudio = false, decodificable = false;
+                for (Tracks.Group g : tracks.getGroups()) {
+                    if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+                    hayAudio = true;
+                    if (g.isSupported(true)) decodificable = true;
+                }
+                if (!hayAudio || decodificable) return;
+                final Canal c = canalActual;
+                final int ses = sesion;
+                Log.w(TAG, "DIAG-AUDIO Exo no puede decodificar el audio de " + c.url + " -> MPV");
+                fallbackProbado = true;
+                marcarMpvPorAudio(c.url);
+                handler.post(() -> { if (ses == sesion && motorActivo == Motor.EXO) iniciarMpv(c); });
             }
 
             @Override public void onPlayerError(PlaybackException error) {
@@ -2864,6 +2957,9 @@ public class MainActivity extends AppCompatActivity {
         // ---- MENÚ DE MOTOR ----
         /** Devuelve "e_plus" | "eme_plus" (lo que espera el menú del index). */
         @JavascriptInterface public String getMotor() { return motorPreferido(); }
+
+        /** Texto con lo que MPV vio del audio del último canal (para soporte). */
+        @JavascriptInterface public String getDiagAudio() { return ultimoDiagAudio; }
 
         /** Guarda la preferencia. Se aplica desde el próximo canal que se abra. */
         @JavascriptInterface public void setMotor(String m) {
