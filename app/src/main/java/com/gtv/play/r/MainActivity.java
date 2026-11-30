@@ -546,6 +546,7 @@ public class MainActivity extends AppCompatActivity {
         if (mpvTextureView != null) mpvTextureView.setVisibility(View.INVISIBLE);
         if (youtubePlayerView != null) youtubePlayerView.setVisibility(View.GONE);
         ocultarSinEmision();
+        if (!enPubli) ocultarAvisoCard();   // con video de aviso en curso el cartel se queda (aunque cambie de motor)
     }
 
     /** Punto único de entrada para reproducir cualquier canal. */
@@ -1226,6 +1227,14 @@ public class MainActivity extends AppCompatActivity {
 
     // ---------- publicidad que tapa el canal ----------
     private boolean enPubli = false, publiEmpezo = false, publiTickOn = false;
+    // Aviso de vencimiento (lo arma el index: {activo, video, texto, maxSeg, tramos[], nombre, vence})
+    private JSONObject avisoCfg = null;
+    private FrameLayout avisoCard;
+    private TextView avisoTxt;
+    private boolean avisoCardVisible = false;
+    private long avisoVistoMs = 0;        // tiempo mirando un canal desde que se abrió el reproductor
+    private long ultCartelMs = 0;         // última publicidad o aviso (elapsedRealtime): para no apilarlos
+    private final Runnable avisoCardCap = () -> ocultarAvisoCard();
     private String licEstado = "";        // "full" | "demo" | "caducada" ("" = el index todavía no avisó)
     private long licHasta = 0;            // solo demo: cuándo termina (ms). Se vuelve "caducada" aunque el index esté pausado
     private String publiUltEstado = "";
@@ -1282,6 +1291,124 @@ public class MainActivity extends AppCompatActivity {
         if (v > 0 && System.currentTimeMillis() - ts < 6 * 3600 * 1000L) publiAcumMs = v;   // si pasó mucho, arranca de cero
     }
 
+    // ---------- aviso de vencimiento de la licencia ----------
+    /** Días que faltan para la fecha "YYYY-MM-DD" (0 = vence hoy). -1 si la fecha no sirve o ya venció. */
+    private int diasParaVencer(String vence) {
+        try {
+            String[] p = vence.substring(0, 10).split("-");
+            Calendar v = Calendar.getInstance();
+            v.set(Integer.parseInt(p[0]), Integer.parseInt(p[1]) - 1, Integer.parseInt(p[2]), 0, 0, 0);
+            v.set(Calendar.MILLISECOND, 0);
+            Calendar h = Calendar.getInstance();
+            h.set(h.get(Calendar.YEAR), h.get(Calendar.MONTH), h.get(Calendar.DAY_OF_MONTH), 0, 0, 0);
+            h.set(Calendar.MILLISECOND, 0);
+            long diff = v.getTimeInMillis() - h.getTimeInMillis();
+            if (diff < 0) return -1;
+            return (int) Math.round(diff / 86400000.0);
+        } catch (Exception e) { return -1; }
+    }
+
+    private String armarTextoAviso(JSONObject a, int dias) {
+        String t = a.optString("texto", "").trim();
+        if (t.isEmpty()) t = "Hola {nombre}, tu licencia de acceso vence el {fecha} ({dias}). Para renovarla, contactá al administrador.";
+        String nombre = a.optString("nombre", "").trim();
+        if (nombre.isEmpty()) {   // sin nombre cargado: se omite el saludo
+            t = t.replaceAll("(?i)hola\\s*\\{nombre\\}\\s*[,!.:]?\\s*", "").replace("{nombre}", "");
+        } else {
+            t = t.replace("{nombre}", nombre);
+        }
+        String v = a.optString("vence", "");
+        String fecha = v.length() >= 10 ? v.substring(8, 10) + "/" + v.substring(5, 7) + "/" + v.substring(0, 4) : v;
+        String cuando = dias == 0 ? "hoy" : (dias == 1 ? "mañana" : "en " + dias + " días");
+        t = t.replace("{fecha}", fecha).replace("{dias}", cuando).replaceAll("\\s{2,}", " ").trim();
+        if (!t.isEmpty()) t = Character.toUpperCase(t.charAt(0)) + t.substring(1);
+        return t;
+    }
+
+    /** ¿Toca avisar? Solo licencias FULL vigentes, mirando un canal, con el tramo que corresponda a los días que faltan. */
+    private boolean avisoRevisar(long delta) {
+        avisoVistoMs += delta;
+        JSONObject a = avisoCfg;
+        if (a == null || !a.optBoolean("activo", false)) return false;
+        if (!"full".equals(estadoLicVigente())) return false;
+        if (avisoCardVisible) return false;
+        String vence = a.optString("vence", "");
+        int dias = diasParaVencer(vence);
+        if (dias < 0) return false;
+        JSONArray tr = a.optJSONArray("tramos");
+        if (tr == null) return false;
+        // el tramo más cercano al vencimiento que ya aplica (ej. faltan 4 días: vale el de "hasta 5")
+        int mejor = Integer.MAX_VALUE;
+        double cadaH = -1;
+        for (int i = 0; i < tr.length(); i++) {
+            JSONObject t = tr.optJSONObject(i);
+            if (t == null) continue;
+            int d = t.optInt("dias", -1);
+            if (d >= dias && d < mejor) { mejor = d; cadaH = t.optDouble("cadaHoras", 24); }
+        }
+        if (cadaH <= 0) return false;
+        if (avisoVistoMs < 45000) return false;                                   // nunca apenas se sintoniza
+        if (SystemClock.elapsedRealtime() - ultCartelMs < 120000) return false;   // ni pegado a una publicidad u otro aviso
+        android.content.SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (!vence.equals(sp.getString("aviso_vence", ""))) {   // renovó (o es la primera vez): se empieza de cero
+            sp.edit().putString("aviso_vence", vence).putLong("aviso_ult", 0).apply();
+        }
+        long ult = sp.getLong("aviso_ult", 0);
+        long ahora = System.currentTimeMillis();
+        if (ult > ahora) ult = 0;   // reloj movido hacia atrás
+        if (ult != 0 && ahora - ult < (long) (cadaH * 3600000L)) return false;
+        sp.edit().putLong("aviso_ult", ahora).apply();
+        lanzarAviso(a, dias);
+        return true;
+    }
+
+    private void lanzarAviso(JSONObject a, int dias) {
+        String texto = armarTextoAviso(a, dias);
+        String video = a.optString("video", "").trim();
+        int maxSeg = Math.max(5, Math.min(300, a.optInt("maxSeg", 20)));
+        ultCartelMs = SystemClock.elapsedRealtime();
+        Log.d(TAG, "aviso de vencimiento: faltan " + dias + " días");
+        if (!video.isEmpty() && tipoDe(video) != Tipo.WEB) {
+            lanzarPubli(video, maxSeg);          // tapa el canal igual que la publicidad (sin verlo ni oírlo)
+            mostrarAvisoCard(texto, true);
+        } else {
+            mostrarAvisoCard(texto, false);      // sin video: cartel sobre el canal, que sigue sonando
+            handler.removeCallbacks(avisoCardCap);
+            handler.postDelayed(avisoCardCap, maxSeg * 1000L);
+        }
+    }
+
+    private void mostrarAvisoCard(String texto, boolean conVideo) {
+        if (avisoCard == null || texto.isEmpty()) return;
+        avisoTxt.setText(texto);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) avisoTxt.getLayoutParams();
+        if (conVideo) {   // franja oscura abajo; el video se ve entero
+            avisoCard.setBackgroundColor(0x00000000);
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            lp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL;
+            avisoTxt.setBackgroundColor(0xB3000000);
+            avisoTxt.setPadding(dp(24), dp(14), dp(24), dp(16));
+            avisoTxt.setTextSize(18);
+        } else {
+            avisoCard.setBackgroundColor(0xE6000000);
+            lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            lp.gravity = android.view.Gravity.CENTER;
+            avisoTxt.setBackgroundColor(0x00000000);
+            avisoTxt.setPadding(dp(32), dp(32), dp(32), dp(32));
+            avisoTxt.setTextSize(20);
+        }
+        avisoTxt.setLayoutParams(lp);
+        avisoCard.setVisibility(View.VISIBLE);
+        avisoCard.bringToFront();
+        avisoCardVisible = true;
+    }
+
+    private void ocultarAvisoCard() {
+        handler.removeCallbacks(avisoCardCap);
+        avisoCardVisible = false;
+        if (avisoCard != null) avisoCard.setVisibility(View.GONE);
+    }
+
     /** Cada 10 s: ¿toca una publicidad? Solo cuenta el tiempo mirando un canal (no películas). */
     private void publiRevisar() {
         long ahora = SystemClock.elapsedRealtime();
@@ -1291,6 +1418,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (enPubli || modoPelis || canalActual == null || vozActiva) return;
         if (!(motorActivo == Motor.EXO || motorActivo == Motor.MPV || motorActivo == Motor.YT)) return;
+        if (avisoRevisar(delta)) return;   // aviso de vencimiento (tiene prioridad sobre la publicidad)
         JSONObject p = extObj("publi");
         if (p == null || !p.optBoolean("activa", false)) { publiResetAcum(); return; }
         if ("oficial".equals(p.optString("destino", "todos")) && !esOficialActual()) return;
@@ -1366,6 +1494,7 @@ public class MainActivity extends AppCompatActivity {
         Canal v = publiVolver;
         publiVolver = null;
         publiResetAcum();
+        ocultarAvisoCard();
         if (v != null && playerContainer != null && playerContainer.getVisibility() == View.VISIBLE) {
             reproducirCanal(v);   // se vuelve a sintonizar: con su sonido
         }
@@ -1373,6 +1502,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void publiLimpiar() {
         enPubli = false;
+        avisoVistoMs = 0;
+        ocultarAvisoCard();
         publiVolver = null;
         handler.removeCallbacks(publiCapRunnable);
         handler.removeCallbacks(publiArranqueRunnable);
@@ -1406,6 +1537,9 @@ public class MainActivity extends AppCompatActivity {
         seVid = findViewById(R.id.se_vid);
         seTxt = findViewById(R.id.se_txt);
         marcaAgua = findViewById(R.id.marca_agua);
+        avisoCard = findViewById(R.id.aviso_card);
+        avisoTxt = findViewById(R.id.aviso_txt);
+        avisoCard.setOnClickListener(v -> { if (enPubli) terminarPubli(); else ocultarAvisoCard(); });
         vozEstado = findViewById(R.id.voz_estado);
         btnShield = findViewById(R.id.btn_shield);
         exoLoader = findViewById(R.id.exo_loader);
@@ -1611,6 +1745,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override public void onBackPressed() {
         if (enPubli) { terminarPubli(); return; }   // ATRÁS durante la publicidad: la saltea y vuelve al canal
+        if (avisoCardVisible) { ocultarAvisoCard(); return; }   // cartel de vencimiento sobre el canal
         if (vozActiva) { vozCancelar(); return; }   // primero corta el micrófono
         if (motorActivo != Motor.NINGUNO) { cerrarReproductor(); return; }
         if (myWebView == null) { finish(); return; }
@@ -2773,6 +2908,12 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface public boolean vozDisponible() { return voz != null && voz.soportada(); }
         /** El index manda acá lo que viene del Worker: publicidad que tapa el canal, logo y mensaje sin emisión. */
         @JavascriptInterface public void setExtrasReproductor(final String json) { runOnUiThread(() -> guardarExtras(json)); }
+        @JavascriptInterface public void setAvisoVencimiento(final String json) {
+            runOnUiThread(() -> {
+                try { avisoCfg = (json == null || json.isEmpty()) ? null : new JSONObject(json); }
+                catch (Exception e) { avisoCfg = null; }
+            });
+        }
         @JavascriptInterface public void setEstadoLicencia(final String estado, final String hastaMs) {
             runOnUiThread(() -> {
                 licEstado = estado == null ? "" : estado.trim();
