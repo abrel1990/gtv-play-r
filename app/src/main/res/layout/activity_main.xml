@@ -274,6 +274,39 @@
                 android:focusable="true"
                 android:stateListAnimator="@null" />
 
+            <!-- Aviso de vencimiento de la licencia: cartel con nombre y fecha. Va dentro de rot_wrapper (rota con el reproductor).
+                 Con video: franja abajo sobre el video. Sin video: cartel sobre el canal. Se cierra con ATRÁS o tocando. -->
+            <FrameLayout
+                android:id="@+id/aviso_card"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#E6000000"
+                android:clickable="true"
+                android:focusable="false"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/aviso_txt"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:lineSpacingExtra="6dp"
+                    android:padding="32dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="20sp" />
+
+                <TextView
+                    android:id="@+id/aviso_hint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_margin="14dp"
+                    android:text="ATRÁS o tocar para cerrar"
+                    android:textColor="#99FFFFFF"
+                    android:textSize="12sp" />
+            </FrameLayout>
+
             <!-- Logo del canal (imagen o GIF): arriba a la derecha, DENTRO de rot_wrapper:
                  rota junto con los controles y el modal de info -->
             <ImageView
