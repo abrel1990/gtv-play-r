@@ -290,6 +290,8 @@ public class MainActivity extends AppCompatActivity {
             } catch (Throwable t) {
                 Log.e(TAG, "MPV no pudo iniciar: " + t);
                 traza("MPV NO pudo iniciar: " + causa(t));
+                traza(libsMpvEnApk());
+                new Thread(() -> traza("clases de MPV dentro de la APK: " + clasesMpvEnDex()), "gtv-dex-scan").start();
                 listo = false;
                 return false;
             }
@@ -536,6 +538,68 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         return sb.toString();
+    }
+
+    /** Dice si la APK instalada trae las librerías nativas de MPV (para distinguir "falta la librería" de "R8 le borró la clase"). */
+    private String libsMpvEnApk() {
+        StringBuilder sb = new StringBuilder("libs nativas de MPV en la APK: ");
+        int n = 0;
+        try {
+            java.util.List<String> apks = new java.util.ArrayList<>();
+            apks.add(getApplicationInfo().sourceDir);
+            if (getApplicationInfo().splitSourceDirs != null) java.util.Collections.addAll(apks, getApplicationInfo().splitSourceDirs);
+            for (String apk : apks) {
+                try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
+                    java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries();
+                    while (en.hasMoreElements()) {
+                        String nom = en.nextElement().getName();
+                        if (nom.startsWith("lib/") && nom.contains("mpv")) { if (n++ < 6) sb.append(nom).append(' '); }
+                    }
+                }
+            }
+        } catch (Throwable t) { sb.append("(no se pudo leer: ").append(causa(t)).append(")"); }
+        if (n == 0) sb.append("NINGUNA");
+        return sb.toString();
+    }
+
+    /** Busca en los classes*.dex de la APK los nombres de clase que tengan "mpv" (sin cargar nada en memoria de más). */
+    private String clasesMpvEnDex() {
+        java.util.TreeSet<String> hallados = new java.util.TreeSet<>();
+        try {
+            java.util.List<String> apks = new java.util.ArrayList<>();
+            apks.add(getApplicationInfo().sourceDir);
+            if (getApplicationInfo().splitSourceDirs != null) java.util.Collections.addAll(apks, getApplicationInfo().splitSourceDirs);
+            final byte[] clave = "is/xyz/mpv/".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            final byte[] clave2 = "MPVLib".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            for (String apk : apks) {
+                try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
+                    java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries();
+                    while (en.hasMoreElements()) {
+                        java.util.zip.ZipEntry e = en.nextElement();
+                        if (!e.getName().endsWith(".dex")) continue;
+                        java.io.InputStream in = z.getInputStream(e);
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream(1 << 20);
+                        byte[] buf = new byte[65536]; int r;
+                        while ((r = in.read(buf)) > 0) bo.write(buf, 0, r);
+                        in.close();
+                        byte[] d = bo.toByteArray();
+                        for (byte[] k : new byte[][]{clave, clave2}) {
+                            for (int i = 0; i + k.length < d.length && hallados.size() < 40; i++) {
+                                if (d[i] != k[0]) continue;
+                                int j = 0;
+                                while (j < k.length && d[i + j] == k[j]) j++;
+                                if (j < k.length) continue;
+                                int ini = i; while (ini > 0 && d[ini - 1] > 32 && d[ini - 1] != ';' && i - ini < 80) ini--;
+                                int fin = i + k.length; while (fin < d.length && d[fin] > 32 && d[fin] != ';' && fin - i < 120) fin++;
+                                String s = new String(d, ini, fin - ini, java.nio.charset.StandardCharsets.ISO_8859_1);
+                                if (s.matches("[A-Za-z0-9_$/;]+")) hallados.add(s);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) { return "(no se pudo leer: " + causa(t) + ")"; }
+        return hallados.isEmpty() ? "NINGUNA" : hallados.toString();
     }
 
     private static String causa(Throwable t) {
