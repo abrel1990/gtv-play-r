@@ -10,8 +10,8 @@ android {
         applicationId "com.gtv.play.r"
         minSdk 23
         targetSdk 34
-        versionCode 11
-        versionName "0.11"
+        versionCode 12
+        versionName "0.12"
         multiDexEnabled true
     }
 
@@ -51,8 +51,10 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
     implementation 'androidx.media3:media3-ui:1.4.1'
 
-    // MPV (se usa por reflexión desde MainActivity: is.xyz.mpv.MPVLib)
+    // MPV (se usa por reflexión desde MainActivity: clase is.xyz.mpv.MPV de esta librería)
     implementation 'io.github.abdallahmehiz:mpv-android-lib:0.1.12'
+    // La librería de MPV usa Kotlin Flow por dentro; se declara acá para que seguro esté en la APK
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
 
     // YouTube nativo
     implementation 'com.pierfrancescosoffritti.androidyoutubeplayer:core:13.0.0'
