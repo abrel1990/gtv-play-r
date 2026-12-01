@@ -56,6 +56,7 @@ import androidx.core.content.res.ResourcesCompat;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.datasource.DefaultHttpDataSource;
@@ -411,6 +412,12 @@ public class MainActivity extends AppCompatActivity {
         private void opt(String k, String v) { try { call("setOptionString", k, v); } catch (Throwable ignored) {} }
         private void prop(String k, String v) throws Exception { call("setPropertyString", k, v); }
 
+        /** Cambia la salida de audio y la reabre. */
+        void setAo(String ao) throws Exception {
+            prop("ao", ao);
+            call("command", (Object) new String[]{"ao-reload"});
+        }
+
         /** Lee una propiedad de MPV como texto (null si no existe o todavía no tiene valor). */
         String leer(String k) {
             if (!listo) return null;
@@ -461,6 +468,39 @@ public class MainActivity extends AppCompatActivity {
         diagnosticarAudioMpv();
     }
 
+    /** true = muestra siempre un cartel con lo que ve cada motor del audio (para diagnosticar). Ponerlo en false cuando ya no haga falta. */
+    private static final boolean DIAG_AUDIO_SIEMPRE = true;
+    private int diagExoSesion = -1;
+
+    /** Exo: a los 3,5 s de estar reproduciendo, muestra qué audio detectó y si lo está decodificando. */
+    private void diagnosticarAudioExo() {
+        if (!DIAG_AUDIO_SIEMPRE || diagExoSesion == sesion || enPubli) return;
+        diagExoSesion = sesion;
+        final int ses = sesion;
+        handler.postDelayed(() -> {
+            if (ses != sesion || motorActivo != Motor.EXO || exoPlayer == null) return;
+            StringBuilder pistas = new StringBuilder();
+            int grupos = 0, soportados = 0;
+            try {
+                for (Tracks.Group g : exoPlayer.getCurrentTracks().getGroups()) {
+                    if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+                    grupos++;
+                    if (g.isSupported(true)) soportados++;
+                    Format f = g.getTrackFormat(0);
+                    if (pistas.length() > 0) pistas.append(", ");
+                    pistas.append(f.sampleMimeType).append(g.isSupported(true) ? "(ok)" : "(SIN decodificador)");
+                }
+            } catch (Throwable ignored) {}
+            Format activo = null;
+            try { activo = exoPlayer.getAudioFormat(); } catch (Throwable ignored) {}
+            String msg = "Exo audio -> pistas: " + (grupos == 0 ? "NINGUNA" : pistas)
+                + " | sonando: " + (activo == null ? "NO" : activo.sampleMimeType)
+                + " | vol: " + exoPlayer.getVolume();
+            Log.i(TAG, "DIAG-AUDIO " + msg);
+            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+        }, 3500);
+    }
+
     /** Último resultado del chequeo de audio de MPV (para soporte / depuración). */
     private volatile String ultimoDiagAudio = "";
 
@@ -491,10 +531,19 @@ public class MainActivity extends AppCompatActivity {
             String mute = mpv.leer("mute");
             ultimoDiagAudio = "pistas=[" + pistas + "] decodificando=" + dec + " ao=" + ao + " canales=" + ch + " volumen=" + vol + " mute=" + mute;
             Log.i(TAG, "DIAG-AUDIO " + ultimoDiagAudio);
-            if (pistas.length() > 0 && dec == null) {
+            if (pistas.length() > 0 && dec != null && ao == null) {
+                // decodifica pero no logró abrir la salida: reintenta con la otra API de audio de Android
+                try { mpv.setAo("opensles"); } catch (Throwable ignored) {}
+                ultimoDiagAudio += " (reintento ao=opensles)";
+            }
+            if (DIAG_AUDIO_SIEMPRE) {
+                Toast.makeText(MainActivity.this, "MPV audio -> pistas: " + (pistas.length() == 0 ? "NINGUNA" : pistas)
+                    + " | decodifica: " + (dec == null ? "NO" : dec)
+                    + " | salida: " + (ao == null ? "NO" : ao)
+                    + " | canales: " + (ch == null ? "-" : ch)
+                    + " | vol: " + vol + " mute: " + mute, Toast.LENGTH_LONG).show();
+            } else if (pistas.length() > 0 && dec == null) {
                 Toast.makeText(MainActivity.this, "Audio no disponible: MPV no pudo decodificar (" + pistas + ")", Toast.LENGTH_LONG).show();
-            } else if (pistas.length() > 0 && ao == null) {
-                Toast.makeText(MainActivity.this, "Audio no disponible: MPV no pudo abrir la salida de sonido", Toast.LENGTH_LONG).show();
             }
         }, 4000);
     }
@@ -1662,6 +1711,7 @@ public class MainActivity extends AppCompatActivity {
                     ocultarLoaders();
                     if (timeoutCanalCaido != null) { handler.removeCallbacks(timeoutCanalCaido); timeoutCanalCaido = null; }
                     avisarAlWebView("window.gtv&&window.gtv.onNativoListo&&window.gtv.onNativoListo();");
+                    diagnosticarAudioExo();
                 } else if (state == Player.STATE_BUFFERING) {
                     mostrarLoaderSintonizando();
                 } else if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
