@@ -575,7 +575,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** true = muestra siempre un cartel con lo que ve cada motor del audio (para diagnosticar). Ponerlo en false cuando ya no haga falta. */
-    private static final boolean DIAG_AUDIO_SIEMPRE = true;
+    private static final boolean DIAG_AUDIO_SIEMPRE = false;
 
     // ---- Traza de MPV: qué pasó paso a paso (para saber por qué no arranca o no suena) ----
     private final StringBuilder mpvTraza = new StringBuilder();
