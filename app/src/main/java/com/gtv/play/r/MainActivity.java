@@ -282,11 +282,14 @@ public class MainActivity extends AppCompatActivity {
                 opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                 call("init");
                 registrarObservador();
+                registrarLog();
                 listo = true;
+                traza("MPV init OK (surfaceOk=" + surfaceOk + ")");
                 if (surfaceOk) attach();
                 return true;
             } catch (Throwable t) {
                 Log.e(TAG, "MPV no pudo iniciar: " + t);
+                traza("MPV NO pudo iniciar: " + causa(t));
                 listo = false;
                 return false;
             }
@@ -310,7 +313,41 @@ public class MainActivity extends AppCompatActivity {
             call("addObserver", obs);
         }
 
+        /** Escucha los mensajes internos de MPV (errores y todo lo que diga de audio/decodificador). */
+        private void registrarLog() {
+            try {
+                Class<?> lc = Class.forName("is.xyz.mpv.MPVLib$LogObserver");
+                Object obs = Proxy.newProxyInstance(lc.getClassLoader(), new Class<?>[]{lc}, (proxy, m, a) -> {
+                    if (m.getDeclaringClass() == Object.class) {
+                        switch (m.getName()) {
+                            case "equals": return proxy == a[0];
+                            case "hashCode": return System.identityHashCode(proxy);
+                            default: return "MpvLog";
+                        }
+                    }
+                    try {
+                        if ("logMessage".equals(m.getName()) && a != null && a.length >= 3) {
+                            String pref = String.valueOf(a[0]);
+                            int nivel = (a[1] instanceof Integer) ? (Integer) a[1] : 99;
+                            String txt = String.valueOf(a[2]).trim();
+                            String bajo = txt.toLowerCase(Locale.ROOT);
+                            if (nivel <= 30 || bajo.contains("audio") || bajo.contains("decoder") || bajo.contains("codec") || bajo.startsWith("ao") || pref.equals("ao")) {
+                                if (txt.length() > 150) txt = txt.substring(0, 150);
+                                synchronized (mpvLog) {
+                                    mpvLog.addLast("[" + pref + "] " + txt);
+                                    while (mpvLog.size() > 16) mpvLog.removeFirst();
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    return null;
+                });
+                call("addLogObserver", obs);
+            } catch (Throwable t) { traza("sin log de MPV: " + causa(t)); }
+        }
+
         private void onEvento(int id) {
+            traza("evento MPV " + id + (id == EV_START_FILE ? " (inicio)" : id == EV_FILE_LOADED ? " (archivo cargado)" : id == EV_END_FILE ? " (fin)" : ""));
             if (id == EV_START_FILE) {
                 armado = true;
             } else if (id == EV_FILE_LOADED) {
@@ -328,6 +365,7 @@ public class MainActivity extends AppCompatActivity {
             if (surface != null) { try { surface.release(); } catch (Exception ignored) {} }
             surface = new Surface(st);
             surfaceOk = true;
+            traza("superficie de video lista (listo=" + listo + ")");
             if (listo) attach();
         }
 
@@ -343,8 +381,9 @@ public class MainActivity extends AppCompatActivity {
                 opt("force-window", "yes");
                 prop("vo", "gpu");
                 attached = true;
+                traza("attach OK (pendiente=" + (pendiente != null) + ")");
                 if (pendiente != null) { Canal c = pendiente; pendiente = null; lanzar(c); }
-            } catch (Throwable t) { Log.e(TAG, "MPV attach: " + t); }
+            } catch (Throwable t) { Log.e(TAG, "MPV attach: " + t); traza("attach FALLÓ: " + causa(t)); }
         }
 
         private void detach() {
@@ -359,6 +398,7 @@ public class MainActivity extends AppCompatActivity {
         // Reproducción
         void cargar(Canal c) {
             armado = false;
+            traza("cargar (listo=" + listo + ", attached=" + attached + ", surfaceOk=" + surfaceOk + ")");
             if (listo && attached) lanzar(c); else pendiente = c;
         }
 
@@ -378,7 +418,8 @@ public class MainActivity extends AppCompatActivity {
                 prop("volume", String.valueOf(Math.round(c.gain * 100f)));
                 prop("pause", "no");
                 call("command", (Object) new String[]{"loadfile", c.url, "replace"});
-            } catch (Throwable t) { Log.e(TAG, "MPV loadfile: " + t); }
+                traza("loadfile enviado");
+            } catch (Throwable t) { Log.e(TAG, "MPV loadfile: " + t); traza("loadfile FALLÓ: " + causa(t)); }
         }
 
         void parar() {
@@ -409,7 +450,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // Reflexión
-        private void opt(String k, String v) { try { call("setOptionString", k, v); } catch (Throwable ignored) {} }
+        private void opt(String k, String v) { try { call("setOptionString", k, v); } catch (Throwable t) { traza("opcion " + k + " falló: " + causa(t)); } }
         private void prop(String k, String v) throws Exception { call("setPropertyString", k, v); }
 
         /** Cambia la salida de audio y la reabre. */
@@ -470,6 +511,52 @@ public class MainActivity extends AppCompatActivity {
 
     /** true = muestra siempre un cartel con lo que ve cada motor del audio (para diagnosticar). Ponerlo en false cuando ya no haga falta. */
     private static final boolean DIAG_AUDIO_SIEMPRE = true;
+
+    // ---- Traza de MPV: qué pasó paso a paso (para saber por qué no arranca o no suena) ----
+    private final StringBuilder mpvTraza = new StringBuilder();
+    private final java.util.ArrayDeque<String> mpvLog = new java.util.ArrayDeque<>();
+    private long mpvTrazaT0 = 0;
+    private android.app.AlertDialog diagDialog;
+
+    private void traza(String s) {
+        synchronized (mpvTraza) {
+            long dt = mpvTrazaT0 == 0 ? 0 : (android.os.SystemClock.elapsedRealtime() - mpvTrazaT0) / 100;
+            if (mpvTraza.length() < 2500) mpvTraza.append(dt / 10).append('.').append(dt % 10).append("s ").append(s).append('\n');
+        }
+        Log.i(TAG, "MPV-TRAZA " + s);
+    }
+
+    private String trazaTexto() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (mpvTraza) { sb.append(mpvTraza); }
+        synchronized (mpvLog) {
+            if (!mpvLog.isEmpty()) {
+                sb.append("--- log de MPV ---\n");
+                for (String l : mpvLog) sb.append(l).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String causa(Throwable t) {
+        Throwable x = t;
+        for (int i = 0; i < 6 && x.getCause() != null && x.getCause() != x; i++) x = x.getCause();
+        return x.getClass().getSimpleName() + ": " + x.getMessage();
+    }
+
+    /** Cuadro de diagnóstico que se queda en pantalla hasta apretar OK (para sacarle captura). */
+    private void mostrarDiag(String titulo, String texto) {
+        if (!DIAG_AUDIO_SIEMPRE) return;
+        runOnUiThread(() -> {
+            try {
+                if (isFinishing()) return;
+                if (diagDialog != null && diagDialog.isShowing()) diagDialog.dismiss();
+                diagDialog = new android.app.AlertDialog.Builder(MainActivity.this)
+                    .setTitle(titulo).setMessage(texto).setPositiveButton("OK", null).create();
+                diagDialog.show();
+            } catch (Throwable ignored) {}
+        });
+    }
     private int diagExoSesion = -1;
 
     /** Exo: a los 3,5 s de estar reproduciendo, muestra qué audio detectó y si lo está decodificando. */
@@ -493,11 +580,13 @@ public class MainActivity extends AppCompatActivity {
             } catch (Throwable ignored) {}
             Format activo = null;
             try { activo = exoPlayer.getAudioFormat(); } catch (Throwable ignored) {}
-            String msg = "Exo audio -> pistas: " + (grupos == 0 ? "NINGUNA" : pistas)
-                + " | sonando: " + (activo == null ? "NO" : activo.sampleMimeType)
-                + " | vol: " + exoPlayer.getVolume();
+            String msg = "Motor: EXO\nPistas de audio: " + (grupos == 0 ? "NINGUNA" : pistas)
+                + "\nSonando: " + (activo == null ? "NO" : activo.sampleMimeType)
+                + "\nVolumen: " + exoPlayer.getVolume()
+                + "\nURL: " + (canalActual == null ? "-" : canalActual.url)
+                + "\n\nTraza de MPV (si se intentó antes):\n" + trazaTexto();
             Log.i(TAG, "DIAG-AUDIO " + msg);
-            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+            mostrarDiag("Diagnóstico de audio", msg);
         }, 3500);
     }
 
@@ -537,11 +626,12 @@ public class MainActivity extends AppCompatActivity {
                 ultimoDiagAudio += " (reintento ao=opensles)";
             }
             if (DIAG_AUDIO_SIEMPRE) {
-                Toast.makeText(MainActivity.this, "MPV audio -> pistas: " + (pistas.length() == 0 ? "NINGUNA" : pistas)
-                    + " | decodifica: " + (dec == null ? "NO" : dec)
-                    + " | salida: " + (ao == null ? "NO" : ao)
-                    + " | canales: " + (ch == null ? "-" : ch)
-                    + " | vol: " + vol + " mute: " + mute, Toast.LENGTH_LONG).show();
+                mostrarDiag("Diagnóstico de audio", "Motor: MPV\nPistas de audio: " + (pistas.length() == 0 ? "NINGUNA" : pistas)
+                    + "\nDecodifica: " + (dec == null ? "NO" : dec)
+                    + "\nSalida de audio: " + (ao == null ? "NO" : ao)
+                    + "\nCanales: " + (ch == null ? "-" : ch)
+                    + "\nVolumen: " + vol + "  mute: " + mute
+                    + "\n\n" + trazaTexto());
             } else if (pistas.length() > 0 && dec == null) {
                 Toast.makeText(MainActivity.this, "Audio no disponible: MPV no pudo decodificar (" + pistas + ")", Toast.LENGTH_LONG).show();
             }
@@ -766,6 +856,10 @@ public class MainActivity extends AppCompatActivity {
         canalActual = c;
         mpvReintentos = 0;
         mpvCargado = false;
+        synchronized (mpvTraza) { mpvTraza.setLength(0); }
+        synchronized (mpvLog) { mpvLog.clear(); }
+        mpvTrazaT0 = android.os.SystemClock.elapsedRealtime();
+        traza("iniciarMpv url=" + c.url);
         mostrarCapaNativa(c);
         mpvTextureView.setVisibility(View.VISIBLE);
         mostrarLoaderSintonizando();
@@ -785,6 +879,10 @@ public class MainActivity extends AppCompatActivity {
             fallbackProbado = true;
             Canal c = canalActual;
             Log.e(TAG, "Falló " + fallo + ", probando el otro motor: " + c.url);
+            if (fallo == Motor.MPV) {
+                traza("=> MPV falló (cargado=" + mpvCargado + "), se pasa a Exo");
+                mostrarDiag("MPV no pudo reproducir este canal", trazaTexto());
+            }
             if (fallo == Motor.EXO) iniciarMpv(c); else iniciarExo(c);
             return;
         }
