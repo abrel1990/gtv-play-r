@@ -252,6 +252,47 @@ public class MainActivity extends AppCompatActivity {
         private Class<?> cls;
         private Object inst;
         private boolean listo = false;
+        private boolean apiInstancia = false;
+
+        /** Crea la instancia de is.xyz.mpv.MPV. Devuelve true si el constructor ya dejó el player iniciado. */
+        private boolean crearInstancia() throws Exception {
+            Context ctx = getApplicationContext();
+            java.io.File conf = new java.io.File(getFilesDir(), "mpv"); conf.mkdirs();
+            java.io.File cache = new java.io.File(getCacheDir(), "mpv"); cache.mkdirs();
+            for (java.lang.reflect.Constructor<?> k : cls.getConstructors()) {
+                Class<?>[] p = k.getParameterTypes();
+                if (p.length == 3 && p[0] == Context.class && p[1] == String.class && p[2] == String.class) {
+                    inst = k.newInstance(ctx, conf.getPath(), cache.getPath());
+                    return true;
+                }
+            }
+            for (java.lang.reflect.Constructor<?> k : cls.getConstructors()) {
+                Class<?>[] p = k.getParameterTypes();
+                if (p.length == 1 && p[0] == Context.class) { inst = k.newInstance(ctx); return true; }
+            }
+            for (java.lang.reflect.Constructor<?> k : cls.getConstructors()) {
+                if (k.getParameterTypes().length == 0) {
+                    inst = k.newInstance();
+                    try { call("create", ctx); } catch (NoSuchMethodException ignored) {}
+                    return false;
+                }
+            }
+            throw new NoSuchMethodException("MPV: ningún constructor conocido -> " + resumenApiMpv());
+        }
+
+        /** Constructores y métodos públicos de la clase de MPV (para diagnosticar si la API es otra). */
+        private String resumenApiMpv() {
+            StringBuilder sb = new StringBuilder("API ").append(cls.getName()).append(" ctors: ");
+            try {
+                for (java.lang.reflect.Constructor<?> k : cls.getConstructors()) sb.append(java.util.Arrays.toString(k.getParameterTypes())).append(' ');
+                sb.append("| metodos: ");
+                java.util.TreeSet<String> ms = new java.util.TreeSet<>();
+                for (Method m : cls.getMethods()) if (m.getDeclaringClass() != Object.class) ms.add(m.getName());
+                int n = 0;
+                for (String s : ms) { if (n++ >= 45) break; sb.append(s).append(' '); }
+            } catch (Throwable t) { sb.append("(error ").append(causa(t)).append(")"); }
+            return sb.toString();
+        }
         private Surface surface;
         private boolean surfaceOk = false, attached = false;
         private Canal pendiente = null;
@@ -260,9 +301,22 @@ public class MainActivity extends AppCompatActivity {
         boolean iniciar() {
             if (listo) return true;
             try {
-                cls = Class.forName("is.xyz.mpv.MPVLib");
-                try { inst = cls.getField("INSTANCE").get(null); } catch (NoSuchFieldException e) { inst = null; }
-                call("create", getApplicationContext());
+                cls = null; inst = null; apiInstancia = false;
+                boolean yaIniciado = false;
+                try {
+                    // API clásica (estática): is.xyz.mpv.MPVLib
+                    cls = Class.forName("is.xyz.mpv.MPVLib");
+                    try { inst = cls.getField("INSTANCE").get(null); } catch (NoSuchFieldException e) { inst = null; }
+                    traza("API clásica MPVLib");
+                } catch (ClassNotFoundException e) {
+                    // API nueva (la de mpv-android-lib 0.1.12): clase is.xyz.mpv.MPV, se crea e inicia en el constructor
+                    cls = Class.forName("is.xyz.mpv.MPV");
+                    apiInstancia = true;
+                    yaIniciado = crearInstancia();
+                    traza("API de instancia MPV (iniciado en el constructor=" + yaIniciado + ")");
+                }
+                if (!apiInstancia) call("create", getApplicationContext());
+                opt("msg-level", "all=info");
                 opt("vo", "gpu");
                 opt("gpu-context", "android");
                 opt("opengl-es", "yes");
@@ -280,7 +334,12 @@ public class MainActivity extends AppCompatActivity {
                 opt("framedrop", "vo");
                 opt("video-sync", "audio");
                 opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
-                call("init");
+                if (apiInstancia) {
+                    // el constructor deja "idle=once" y "pause": estas dos sí se pueden cambiar con el player ya iniciado
+                    try { prop("idle", "yes"); } catch (Throwable ignored) {}
+                    try { prop("keep-open", "no"); } catch (Throwable ignored) {}
+                }
+                if (!yaIniciado) call("init");
                 registrarObservador();
                 registrarLog();
                 listo = true;
@@ -290,6 +349,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Throwable t) {
                 Log.e(TAG, "MPV no pudo iniciar: " + t);
                 traza("MPV NO pudo iniciar: " + causa(t));
+                if (cls != null) traza(resumenApiMpv());
                 traza(libsMpvEnApk());
                 new Thread(() -> traza("clases de MPV dentro de la APK: " + clasesMpvEnDex()), "gtv-dex-scan").start();
                 listo = false;
@@ -298,7 +358,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         private void registrarObservador() throws Exception {
-            Class<?> oc = Class.forName("is.xyz.mpv.MPVLib$EventObserver");
+            Class<?> oc = Class.forName(cls.getName() + "$EventObserver");
             Object obs = Proxy.newProxyInstance(oc.getClassLoader(), new Class<?>[]{oc}, (proxy, m, a) -> {
                 if (m.getDeclaringClass() == Object.class) {
                     switch (m.getName()) {
@@ -318,7 +378,7 @@ public class MainActivity extends AppCompatActivity {
         /** Escucha los mensajes internos de MPV (errores y todo lo que diga de audio/decodificador). */
         private void registrarLog() {
             try {
-                Class<?> lc = Class.forName("is.xyz.mpv.MPVLib$LogObserver");
+                Class<?> lc = Class.forName(cls.getName() + "$LogObserver");
                 Object obs = Proxy.newProxyInstance(lc.getClassLoader(), new Class<?>[]{lc}, (proxy, m, a) -> {
                     if (m.getDeclaringClass() == Object.class) {
                         switch (m.getName()) {
@@ -441,7 +501,10 @@ public class MainActivity extends AppCompatActivity {
 
         void destruir() {
             if (!listo) return;
-            try { if (attached) detach(); call("destroy"); } catch (Throwable ignored) {}
+            try {
+                if (attached) detach();
+                try { call("destroy"); } catch (NoSuchMethodException e) { call("close"); }
+            } catch (Throwable ignored) {}
             listo = false;
         }
 
@@ -702,6 +765,29 @@ public class MainActivity extends AppCompatActivity {
         }, 4000);
     }
 
+    /**
+     * Respaldo por si los eventos de MPV no llegan: cada 0,6 s mira si ya hay posición de reproducción o
+     * imagen decodificada, y en ese caso da el canal por cargado (hasta 25 s).
+     */
+    private void iniciarSondeoMpv() {
+        final int ses = sesion;
+        final long limite = android.os.SystemClock.elapsedRealtime() + 25000;
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (ses != sesion || motorActivo != Motor.MPV || mpvCargado || mpv == null) return;
+                String tp = mpv.leer("time-pos");
+                String w = mpv.leer("video-params/w");
+                String ac = mpv.leer("audio-codec-name");
+                if (tp != null || w != null || ac != null) {
+                    traza("detectado por sondeo (time-pos=" + tp + ", ancho=" + w + ", audio=" + ac + ")");
+                    onMpvCargado();
+                    return;
+                }
+                if (android.os.SystemClock.elapsedRealtime() < limite) handler.postDelayed(this, 600);
+            }
+        }, 1500);
+    }
+
     private void onMpvFin() {
         if (motorActivo != Motor.MPV || canalActual == null) return;
         if (enPubli && mpvCargado) { terminarPubli(); return; }   // el video publicitario terminó
@@ -930,6 +1016,7 @@ public class MainActivity extends AppCompatActivity {
         if (!mpv.iniciar()) { fallaMotor(Motor.MPV); return; }
         mpv.cargar(c);
         programarTimeoutMpv();
+        iniciarSondeoMpv();
         avisarAlWebView("window.gtv&&window.gtv.onNativoIniciado&&window.gtv.onNativoIniciado();");
         handler.postDelayed(this::actualizarWatchNext, 5000);
         finalizarUI();
