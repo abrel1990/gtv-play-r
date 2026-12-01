@@ -320,7 +320,9 @@ public class MainActivity extends AppCompatActivity {
                 opt("vo", "gpu");
                 opt("gpu-context", "android");
                 opt("opengl-es", "yes");
-                opt("hwdec", "mediacodec-copy");
+                // "mediacodec" directo (sin -copy): el modo -copy mostraba el video verde/corrido en varios equipos.
+                // Si el hardware no lo puede usar, MPV decodifica por software solo (nunca cae al modo -copy).
+                opt("hwdec", "mediacodec");
                 opt("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1");
                 opt("ao", "audiotrack,opensles");
                 opt("tls-verify", "no");
@@ -759,8 +761,6 @@ public class MainActivity extends AppCompatActivity {
                     + "\nCanales: " + (ch == null ? "-" : ch)
                     + "\nVolumen: " + vol + "  mute: " + mute
                     + "\n\n" + trazaTexto());
-            } else if (pistas.length() > 0 && dec == null) {
-                Toast.makeText(MainActivity.this, "Audio no disponible: MPV no pudo decodificar (" + pistas + ")", Toast.LENGTH_LONG).show();
             }
         }, 4000);
     }
