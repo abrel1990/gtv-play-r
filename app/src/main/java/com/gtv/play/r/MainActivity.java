@@ -425,6 +425,17 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // Superficie
+        private int surfW = 0, surfH = 0;
+
+        /** Le avisa a MPV el tamaño real de la superficie de video (si no, dibuja con el tamaño viejo y estira la imagen). */
+        void tamano(int w, int h) {
+            if (w <= 0 || h <= 0) return;
+            surfW = w; surfH = h;
+            if (!listo) return;
+            try { prop("android-surface-size", w + "x" + h); traza("tamaño de superficie " + w + "x" + h); }
+            catch (Throwable t) { traza("tamaño de superficie falló: " + causa(t)); }
+        }
+
         void onSurface(SurfaceTexture st) {
             if (surface != null) { try { surface.release(); } catch (Exception ignored) {} }
             surface = new Surface(st);
@@ -442,6 +453,7 @@ public class MainActivity extends AppCompatActivity {
         private void attach() {
             try {
                 call("attachSurface", surface);
+                if (surfW > 0 && surfH > 0) { try { prop("android-surface-size", surfW + "x" + surfH); } catch (Throwable ignored) {} }
                 opt("force-window", "yes");
                 prop("vo", "gpu");
                 attached = true;
@@ -2009,8 +2021,9 @@ public class MainActivity extends AppCompatActivity {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         mpvTextureView.setVisibility(View.INVISIBLE);
         mpvTextureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { mpv.onSurface(st); }
-            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {}
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { mpv.tamano(w, h); mpv.onSurface(st); }
+            // al girar el reproductor (horizontal <-> vertical) la superficie cambia de tamaño: MPV tiene que enterarse
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { mpv.tamano(w, h); }
             @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { mpv.onSurfaceDestruida(); return true; }
             @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
         });
