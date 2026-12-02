@@ -59,6 +59,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
+import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
@@ -925,9 +926,16 @@ public class MainActivity extends AppCompatActivity {
         if (!enPubli) ocultarAvisoCard();   // con video de aviso en curso el cartel se queda (aunque cambie de motor)
     }
 
-    /** Punto único de entrada para reproducir cualquier canal. */
-    private void reproducirCanal(Canal c) {
+    /** true mientras se entra o se sale de una publicidad/aviso: no se muestra el cartel "Sintonizando". */
+    private boolean sinCartel = false;
+
+    /** Punto único de entrada para reproducir cualquier canal (con cartel "Sintonizando"). */
+    private void reproducirCanal(Canal c) { reproducirCanal(c, false); }
+
+    /** @param silencioso true = sin cartel "Sintonizando" (entrada y salida de la publicidad / avisos). */
+    private void reproducirCanal(Canal c, boolean silencioso) {
         if (c == null) return;
+        sinCartel = silencioso;
         fallbackProbado = false;
         switch (tipoDe(c.url)) {
             case YT: iniciarYouTube(c); break;
@@ -1480,6 +1488,7 @@ public class MainActivity extends AppCompatActivity {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_EXTRAS, json).apply();
             if (!antes.equals(String.valueOf(o.optJSONObject("publi")))) publiResetAcum();
             aplicarMarca();
+            publiPrecargar();
         } catch (Exception e) { Log.e(TAG, "extras inválidos: " + e.getMessage()); }
     }
 
@@ -1854,6 +1863,125 @@ public class MainActivity extends AppCompatActivity {
         lanzarPubli(url, Math.max(5, Math.min(900, p.optInt("maxSeg", 120))));
     }
 
+    // ---------- videos de publicidad / aviso guardados en el equipo ----------
+    // Se bajan de a uno, en segundo plano y con prioridad baja, apenas llega la configuración. Cuando toca la publi
+    // se reproduce el archivo local: arranca casi al instante y no depende de la red. No se corre ningún video
+    // en paralelo (no se carga el equipo). Si el archivo no está listo, se reproduce directo desde internet como antes.
+    private static final long PUBLI_MAX_BYTES = 120L * 1024 * 1024;
+    private final ExecutorService publiExec = Executors.newSingleThreadExecutor();
+    private String publiPrecargaFirma = "";
+
+    private boolean publiEsArchivo(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(Locale.US);
+        if (!(u.startsWith("http://") || u.startsWith("https://"))) return false;
+        if (tipoDe(url) != Tipo.DIRECTO) return false;
+        int q = u.indexOf('?'); if (q >= 0) u = u.substring(0, q);
+        int h = u.indexOf('#'); if (h >= 0) u = u.substring(0, h);
+        return u.endsWith(".mp4") || u.endsWith(".webm") || u.endsWith(".mkv") || u.endsWith(".mov") || u.endsWith(".m4v");
+    }
+
+    private File publiArchivo(String url) {
+        String u = url.toLowerCase(Locale.US);
+        int q = u.indexOf('?'); if (q >= 0) u = u.substring(0, q);
+        int dot = u.lastIndexOf('.');
+        String ext = dot >= 0 ? u.substring(dot) : ".mp4";
+        String nombre = Integer.toHexString(url.hashCode()) + "_" + Integer.toHexString(url.length()) + ext;
+        return new File(new File(getCacheDir(), "publi"), nombre);
+    }
+
+    /** Ruta del archivo guardado si está completo; si no, la misma URL (se reproduce desde internet). */
+    private String publiLocal(String url) {
+        try {
+            if (!publiEsArchivo(url)) return url;
+            File f = publiArchivo(url);
+            if (f.isFile() && f.length() > 10 * 1024) return f.getAbsolutePath();
+        } catch (Exception ignored) {}
+        return url;
+    }
+
+    private void publiUrlsDe(JSONArray arr, Set<String> out) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            String s = arr.optString(i, "").trim();
+            if (publiEsArchivo(s)) out.add(s);
+        }
+    }
+
+    /** Junta los videos de publicidad (general y por licencia) y el del aviso, y baja los que falten. */
+    private void publiPrecargar() {
+        try {
+            final Set<String> urls = new java.util.LinkedHashSet<>();
+            JSONObject p = extObj("publi");
+            if (p != null && p.optBoolean("activa", false)) {
+                publiUrlsDe(p.optJSONArray("videos"), urls);
+                JSONObject pl = p.optJSONObject("porLicencia");
+                if (pl != null) {
+                    java.util.Iterator<String> it = pl.keys();
+                    while (it.hasNext()) {
+                        JSONObject b = pl.optJSONObject(it.next());
+                        if (b != null && b.optBoolean("activa", true)) publiUrlsDe(b.optJSONArray("videos"), urls);
+                    }
+                }
+            }
+            if (avisoCfg != null) {
+                String v = avisoCfg.optString("video", "").trim();
+                if (publiEsArchivo(v)) urls.add(v);
+            }
+            final String firma = String.valueOf(urls);
+            if (firma.equals(publiPrecargaFirma)) return;   // la configuración se reenvía seguido: no repetir
+            publiPrecargaFirma = firma;
+            publiExec.execute(() -> publiBajar(urls));
+        } catch (Exception e) { Log.e(TAG, "publi: precarga " + e.getMessage()); }
+    }
+
+    private void publiBajar(Set<String> urls) {
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); } catch (Exception ignored) {}
+        File dir = new File(getCacheDir(), "publi");
+        if (!dir.isDirectory() && !dir.mkdirs()) return;
+        Set<String> vigentes = new HashSet<>();
+        for (String url : urls) vigentes.add(publiArchivo(url).getName());
+        File[] viejos = dir.listFiles();   // se borra lo que ya no está en la configuración (y restos a medio bajar)
+        if (viejos != null) for (File f : viejos) {
+            if (!vigentes.contains(f.getName())) { try { f.delete(); } catch (Exception ignored) {} }
+        }
+        for (String url : urls) {
+            File dest = publiArchivo(url);
+            if (dest.isFile() && dest.length() > 10 * 1024) continue;
+            File tmp = new File(dir, dest.getName() + ".part");
+            HttpURLConnection conn = null;
+            boolean ok = false;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(15000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", UA);
+                if (conn.getResponseCode() != 200) throw new java.io.IOException("HTTP " + conn.getResponseCode());
+                long len = conn.getContentLengthLong();
+                if (len > PUBLI_MAX_BYTES) throw new java.io.IOException("demasiado grande");
+                long total = 0;
+                try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[32 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > PUBLI_MAX_BYTES) throw new java.io.IOException("demasiado grande");
+                        out.write(buf, 0, n);
+                    }
+                }
+                if (len > 0 && total != len) throw new java.io.IOException("incompleto");
+                ok = total > 10 * 1024 && tmp.renameTo(dest);
+                Log.d(TAG, "publi: guardada en el equipo (" + (total / 1024) + " KB)");
+            } catch (Exception e) {
+                Log.w(TAG, "publi: no se pudo guardar el video: " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+                if (!ok) { try { tmp.delete(); } catch (Exception ignored) {} }
+            }
+        }
+    }
+
     private void lanzarPubli(String url, int maxSeg) {
         if (tipoDe(url) == Tipo.WEB) { Log.e(TAG, "publi: ese tipo de link no se puede usar"); return; }
         publiVolver = canalActual;
@@ -1863,7 +1991,7 @@ public class MainActivity extends AppCompatActivity {
         handler.removeCallbacks(zapRun);
         zapPend = -1;
         ocultarControlesNativos();
-        reproducirCanal(new Canal(url, "Publicidad", "", "", 1.0f));
+        reproducirCanal(new Canal(publiLocal(url), "Publicidad", "", "", 1.0f), true);
         handler.removeCallbacks(publiCapRunnable);
         handler.postDelayed(publiCapRunnable, maxSeg * 1000L);
         handler.removeCallbacks(publiArranqueRunnable);
@@ -1881,7 +2009,7 @@ public class MainActivity extends AppCompatActivity {
         publiResetAcum();
         ocultarAvisoCard();
         if (v != null && playerContainer != null && playerContainer.getVisibility() == View.VISIBLE) {
-            reproducirCanal(v);   // se vuelve a sintonizar: con su sonido
+            reproducirCanal(v, true);   // se vuelve a sintonizar, sin cartel y con su sonido
         }
     }
 
@@ -2184,7 +2312,8 @@ public class MainActivity extends AppCompatActivity {
         }
         f.setDefaultRequestProperties(h);
 
-        MediaItem.Builder ib = new MediaItem.Builder().setUri(c.url);
+        boolean local = c.url.startsWith("/");   // video de publicidad ya guardado en el equipo
+        MediaItem.Builder ib = new MediaItem.Builder().setUri(local ? "file://" + c.url : c.url);
         String mime = mimeDe(c.url);
         if (mime != null) ib.setMimeType(mime);
         MediaItem mediaItem = ib.build();
@@ -2202,7 +2331,7 @@ public class MainActivity extends AppCompatActivity {
 
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory().setTsExtractorFlags(
             DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
-        return new DefaultMediaSourceFactory(f, extractors)
+        return new DefaultMediaSourceFactory(local ? new DefaultDataSource.Factory(this) : f, extractors)
             .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(6))
             .createMediaSource(mediaItem);
     }
@@ -2351,6 +2480,7 @@ public class MainActivity extends AppCompatActivity {
     // ---------- loaders ----------
     private void mostrarLoaderSintonizando() {
         if (exoLoader == null) return;
+        if (sinCartel) { ocultarLoaders(); return; }   // entrando/saliendo de una publicidad: sin cartel
         if (exoLoaderError != null) exoLoaderError.setVisibility(View.GONE);
         exoLoader.setVisibility(View.VISIBLE);
         if (loaderAnim != null) loaderHandler.removeCallbacks(loaderAnim);
@@ -3320,6 +3450,7 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 try { avisoCfg = (json == null || json.isEmpty()) ? null : new JSONObject(json); }
                 catch (Exception e) { avisoCfg = null; }
+                publiPrecargar();
             });
         }
         @JavascriptInterface public void setEstadoLicencia(final String estado, final String hastaMs) {
